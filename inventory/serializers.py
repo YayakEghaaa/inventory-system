@@ -1,4 +1,6 @@
 from rest_framework import serializers
+from decimal import Decimal, ROUND_HALF_UP
+from django.db import transaction
 from .models import Supplier, Produk, Transaksi, TransaksiDetail, Customer, Kategori, StokHistory
 
 
@@ -84,93 +86,155 @@ class ProdukSerializer(serializers.ModelSerializer):
 
 
 # ============================================
-# TRANSAKSI DETAIL SERIALIZER
+# TRANSAKSI DETAIL SERIALIZER (FIXED)
 # ============================================
 class TransaksiDetailSerializer(serializers.ModelSerializer):
-    produk_nama = serializers.CharField(source='produk.nama_produk', read_only=True)
-    produk_kode = serializers.CharField(source='produk.kode_produk', read_only=True)
-    
+    produk_nama = serializers.CharField(
+        source='produk.nama_produk',
+        read_only=True
+    )
+    produk_kode = serializers.CharField(
+        source='produk.kode_produk',
+        read_only=True
+    )
+
     class Meta:
         model = TransaksiDetail
-        fields = ['id', 'produk', 'produk_kode', 'produk_nama', 'jumlah', 'harga_satuan', 'subtotal']
-        read_only_fields = ['subtotal']
+        fields = [
+            'id',
+            'produk',
+            'produk_kode',
+            'produk_nama',
+            'jumlah',
+            'harga_satuan',
+            'subtotal'
+        ]
+        read_only_fields = ['subtotal', 'harga_satuan'] 
 
 
 # ============================================
-# TRANSAKSI SERIALIZER
+# TRANSAKSI SERIALIZER (FIXED)
 # ============================================
 class TransaksiSerializer(serializers.ModelSerializer):
     items = TransaksiDetailSerializer(many=True)
-    customer_nama = serializers.CharField(source='customer.nama_customer', read_only=True)
-    
+    customer_nama = serializers.SerializerMethodField()
+
     class Meta:
         model = Transaksi
         fields = [
-            'id', 'nomor_transaksi', 'jenis_transaksi',
-            'customer', 'customer_nama',
-            'status_pembayaran', 'metode_pembayaran',
-            'total_keseluruhan', 'tanggal_transaksi', 
-            'keterangan', 'items'
+            'id',
+            'nomor_transaksi',
+            'jenis_transaksi',
+            'customer',
+            'customer_nama',
+            'status_pembayaran',
+            'metode_pembayaran',
+            'keterangan',
+            'total_keseluruhan',
+            'tanggal_transaksi',
+            'items',
         ]
-        read_only_fields = ['nomor_transaksi', 'total_keseluruhan', 'tanggal_transaksi']
-    
+        read_only_fields = [
+            'nomor_transaksi',
+            'total_keseluruhan',
+            'tanggal_transaksi',
+        ]
+
+    def get_customer_nama(self, obj):
+        return obj.customer.nama_customer if obj.customer else None
+
     def validate(self, data):
-        """
-        Validasi stok sebelum create transaksi
-        """
-        jenis_transaksi = data.get('jenis_transaksi')
-        items = data.get('items', [])
+        """Validasi customer wajib untuk PENJUALAN"""
+        jenis = data.get('jenis_transaksi')
         customer = data.get('customer')
         
-        # Validasi: PENJUALAN harus ada customer
-        if jenis_transaksi == 'PENJUALAN' and not customer:
+        if jenis == 'PENJUALAN' and not customer:
             raise serializers.ValidationError({
-                'customer': 'Customer wajib diisi untuk transaksi penjualan!'
+                'customer': 'Customer wajib dipilih untuk transaksi penjualan!'
             })
         
-        # Validasi: Minimal 1 item
-        if not items:
+        items = data.get('items', [])
+        if not items or len(items) == 0:
             raise serializers.ValidationError({
-                'items': 'Transaksi harus memiliki minimal 1 item!'
+                'items': 'Minimal harus ada 1 item produk!'
             })
-        
-        # Kalau PENJUALAN, cek stok semua item
-        if jenis_transaksi == 'PENJUALAN':
-            for item in items:
-                produk = item['produk']
-                jumlah = item['jumlah']
-                
-                # Cek stok cukup atau tidak
-                if produk.stok < jumlah:
-                    raise serializers.ValidationError({
-                        'items': f'Stok {produk.nama_produk} tidak cukup! '
-                                f'Tersedia: {produk.stok}, Diminta: {jumlah}'
-                    })
         
         return data
-    
+
+    @transaction.atomic
     def create(self, validated_data):
-        # Extract items data
         items_data = validated_data.pop('items')
-        
-        # Create transaksi header
         transaksi = Transaksi.objects.create(**validated_data)
         
-        # Create detail items
-        total = 0
+        total = Decimal('0.00')
+
         for item_data in items_data:
+            produk = item_data['produk']
+            jumlah = int(item_data['jumlah'])
+
+            # ✅ SET HARGA DI BACKEND (jangan terima dari frontend)
+            if transaksi.jenis_transaksi == 'PEMBELIAN':
+                harga = produk.harga_beli
+            else:
+                harga = produk.harga_jual
+
+            # Konversi aman ke Decimal
+            harga_satuan = Decimal(str(harga)).quantize(Decimal('0.01'))
+
+            # Validasi stok untuk PENJUALAN
+            if transaksi.jenis_transaksi == 'PENJUALAN':
+                if produk.stok < jumlah:
+                    raise serializers.ValidationError({
+                        'items': f"Stok {produk.nama_produk} tidak cukup! Tersedia: {produk.stok}"
+                    })
+
+            # Buat detail transaksi
             detail = TransaksiDetail.objects.create(
                 transaksi=transaksi,
-                **item_data
+                produk=produk,
+                jumlah=jumlah,
+                harga_satuan=harga_satuan,  # ✅ Set dari backend
             )
+
             total += detail.subtotal
-        
-        # Update total transaksi
+
+            # Update stok
+            if transaksi.jenis_transaksi == 'PENJUALAN':
+                stok_sebelum = produk.stok
+                produk.stok -= jumlah
+                produk.save()
+                
+                StokHistory.objects.create(
+                    produk=produk,
+                    jenis_mutasi='KELUAR',
+                    jumlah=jumlah,
+                    stok_sebelum=stok_sebelum,
+                    stok_sesudah=produk.stok,
+                    transaksi_detail=detail,
+                    keterangan=f'Penjualan - {transaksi.nomor_transaksi}'
+                )
+            
+            elif transaksi.jenis_transaksi == 'PEMBELIAN':
+                stok_sebelum = produk.stok
+                produk.stok += jumlah
+                produk.save()
+                
+                StokHistory.objects.create(
+                    produk=produk,
+                    jenis_mutasi='MASUK',
+                    jumlah=jumlah,
+                    stok_sebelum=stok_sebelum,
+                    stok_sesudah=produk.stok,
+                    transaksi_detail=detail,
+                    keterangan=f'Pembelian - {transaksi.nomor_transaksi}'
+                )
+
+        # Simpan total
         transaksi.total_keseluruhan = total
         transaksi.save()
-        
-        return transaksi
 
+        return transaksi
+    
 
 # ============================================
 # CUSTOMER SERIALIZER

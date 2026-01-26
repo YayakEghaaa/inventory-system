@@ -1,6 +1,14 @@
 from rest_framework import viewsets
+from rest_framework.decorators import action
+from rest_framework.response import Response
 from .models import Supplier, Produk, Transaksi, Customer, Kategori
-from .serializers import SupplierSerializer, ProdukSerializer, TransaksiSerializer, CustomerSerializer, KategoriSerializer
+from .serializers import (
+    SupplierSerializer, 
+    ProdukSerializer, 
+    TransaksiSerializer, 
+    CustomerSerializer, 
+    KategoriSerializer
+)
 
 # ============================================
 # SUPPLIER VIEWSET
@@ -13,14 +21,14 @@ class SupplierViewSet(viewsets.ModelViewSet):
 # PRODUK VIEWSET
 # ============================================
 class ProdukViewSet(viewsets.ModelViewSet):
-    queryset = Produk.objects.all().select_related('supplier')
+    queryset = Produk.objects.all().select_related('supplier', 'kategori')  # ✅ FIXED
     serializer_class = ProdukSerializer
 
 # ============================================
-# TRANSAKSI VIEWSET
+# TRANSAKSI VIEWSET (FIXED)
 # ============================================
 class TransaksiViewSet(viewsets.ModelViewSet):
-    queryset = Transaksi.objects.all().prefetch_related('items__produk')
+    queryset = Transaksi.objects.all().select_related('customer').prefetch_related('items__produk')  # ✅ FIXED
     serializer_class = TransaksiSerializer
     
 # ============================================
@@ -35,4 +43,4 @@ class CustomerViewSet(viewsets.ModelViewSet):
 # ============================================
 class KategoriViewSet(viewsets.ModelViewSet):
     queryset = Kategori.objects.all()
-    serializer_class = KategoriSerializer    
+    serializer_class = KategoriSerializer

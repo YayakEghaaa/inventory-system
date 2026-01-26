@@ -69,12 +69,12 @@ class Produk(models.Model):
     
     # Harga
     harga_beli = models.DecimalField(
-        max_digits=10, 
+        max_digits=12, 
         decimal_places=2,
         validators=[MinValueValidator(Decimal('0.01'))]
     )
     harga_jual = models.DecimalField(
-        max_digits=10, 
+        max_digits=12, 
         decimal_places=2,
         validators=[MinValueValidator(Decimal('0.01'))]
     )
@@ -219,7 +219,7 @@ class Transaksi(models.Model):
     
     # Total
     total_keseluruhan = models.DecimalField(
-        max_digits=12, 
+        max_digits=15, 
         decimal_places=2, 
         default=0
     )
@@ -259,54 +259,36 @@ class Transaksi(models.Model):
 # ============================================
 class TransaksiDetail(models.Model):
     transaksi = models.ForeignKey(
-        Transaksi, 
-        on_delete=models.CASCADE, 
+        Transaksi,
+        on_delete=models.CASCADE,
         related_name='items'
     )
     produk = models.ForeignKey(
-        Produk, 
+        Produk,
         on_delete=models.PROTECT
     )
     jumlah = models.IntegerField(
         validators=[MinValueValidator(1)]
     )
     harga_satuan = models.DecimalField(
-        max_digits=10, 
-        decimal_places=2
+        max_digits=12,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal('0.01'))]  # ✅ Tambahkan validator
     )
     subtotal = models.DecimalField(
-        max_digits=10, 
-        decimal_places=2, 
+        max_digits=15,  # ✅ Naikkan max_digits
+        decimal_places=2,
         editable=False
     )
-    
-    def save(self, *args, **kwargs): 
-        # Hitung subtotal
-        self.subtotal = self.jumlah * self.harga_satuan
-        is_new = self.pk is None
+
+    def save(self, *args, **kwargs):
+        # ✅ Konversi aman ke Decimal
+        self.harga_satuan = Decimal(str(self.harga_satuan)).quantize(Decimal('0.01'))
+        self.subtotal = (self.harga_satuan * Decimal(self.jumlah)).quantize(Decimal('0.01'))
         super().save(*args, **kwargs)
-        
-        # Update stok produk (hanya jika baru dibuat)
-        if is_new:
-            if self.transaksi.jenis_transaksi == 'PEMBELIAN':
-                self.produk.stok += self.jumlah
-                self.produk.save()
-            
-            elif self.transaksi.jenis_transaksi == 'PENJUALAN':
-                if self.produk.stok < self.jumlah:
-                    raise ValueError(
-                        f"Stok {self.produk.nama_produk} tidak cukup! "
-                        f"Tersedia: {self.produk.stok}, Diminta: {self.jumlah}"
-                    )
-                self.produk.stok -= self.jumlah
-                self.produk.save()
-    
+
     def __str__(self):
         return f"{self.produk.nama_produk} x{self.jumlah}"
-    
-    class Meta:
-        verbose_name = "Detail Transaksi"
-        verbose_name_plural = "Detail Transaksi"
 
 
 # ============================================
